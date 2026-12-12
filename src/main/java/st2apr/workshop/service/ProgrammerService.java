@@ -31,10 +31,20 @@ public class ProgrammerService {
         programmerRepository.deleteById(id);
 
     }
-    public Optional<Programmer> modifyProgrammer( Long id) {
+    public Optional<Programmer> modifyProgrammer(Long id, Programmer update) {
         return programmerRepository.findById(id).map(programmer -> {
-            programmerRepository.save(programmer);
-            return programmer;
+            programmer.setFirstName(update.getFirstName());
+            programmer.setLastName(update.getLastName());
+            programmer.setAddress(update.getAddress());
+            programmer.setExpertiseLanguage(update.getExpertiseLanguage());
+            programmer.setFavoriteBook(update.getFavoriteBook());
+            programmer.setSalary(update.getSalary());
+            return programmerRepository.save(programmer);
         });
+    }
+
+    public Programmer createProgrammer(Programmer programmer) {
+        programmer.setId(null);
+        return programmerRepository.save(programmer);
     }
 }
