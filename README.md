@@ -187,9 +187,51 @@ The Maven build and tests have been verified locally. The first GitHub Actions r
 - Publish the Docker image with the Git commit SHA as its tag.
 - Automate deployment to the team environment.
 
-## Kubernetes and deployment
+## 7. Kubernetes deployment (R4)
 
-*To be completed by the team.*
+Use a fresh single-node kind cluster with the default storage class. Section 8 covers provisioning. Install Docker, kind, kubectl, Bash, OpenSSL, curl and jq. On Windows, use Git Bash for the Bash blocks below and make sure `jq.exe` is on PATH. Use a clean checkout so the tag identifies the code being built.
+
+### Deploy and check the API
+
+For a cluster named `workshop-dev` and an existing namespace named `dev`, run these commands from the repository root. The local build needs Java 21. CI uses the scanned image instead.
+
+```bash
+kubectl config current-context  # expect kind-workshop-dev
+image="workshop-api:$(git rev-parse HEAD)"
+bash ./mvnw --batch-mode clean verify &&
+  docker build -t "$image" . &&
+  kind load docker-image "$image" --name workshop-dev &&
+  bash k8s/deploy.sh dev "$image"
+```
+
+The deploy script generates the `workshop-db` Secret inside the namespace on first use and reuses it on subsequent rollouts. The API reads `DB_URL` and `DB_USER` from the ConfigMap and only `DB_PASSWORD` from the Secret. MySQL also receives a separate root password. Do not copy credentials into manifests, screenshots or logs.
+
+- The MySQL Service resolves to `workshop-mysql:3306`. One MySQL pod uses a 1 GiB claim and the Recreate strategy to avoid concurrent writers. The entrypoint initializes the table on an empty volume. Readiness queries it with the application account before the API starts. Later schema changes require a migration.
+- The API Service routes port 8080 to ready pods. Startup and liveness use `/health/liveness`. Readiness uses `/health`, including database availability. A database outage takes the API out of service without causing a restart loop.
+- The Deployment keeps two replicas with CPU and memory requests and limits. RollingUpdate adds at most one extra pod and allows zero unavailable replicas. The script waits for both updated replicas, checks the exact image and verifies `/health` returns JSON with `status` equal to `UP` and `/programmers` returns an array.
+
+To inspect the deployment, run the following commands. The final command holds the terminal open. Visit [health](http://127.0.0.1:18080/health) or [metrics](http://127.0.0.1:18080/prometheus) and press Ctrl+C to stop forwarding.
+
+```bash
+kubectl -n dev get pods,svc,pvc
+kubectl -n dev get pods -L app.kubernetes.io/version
+kubectl -n dev rollout history deployment/workshop-api
+kubectl -n dev port-forward service/workshop-api 18080:8080
+```
+
+### Trace and roll back a release
+
+Redeploy from another commit on the same cluster to create a second revision. Each revision records the image and full commit SHA in its change cause and pod template. The Deployment retains ten old ReplicaSets. After confirming the previous image is still available on the node, roll back and check the result.
+
+```bash
+kubectl -n dev rollout undo deployment/workshop-api
+kubectl -n dev rollout status deployment/workshop-api --timeout=5m
+kubectl -n dev rollout history deployment/workshop-api
+```
+
+### Hybrid or multi-cloud deployment
+
+Deploy the same SHA-tagged image to each cluster using a read-only registry identity. Supply a per-cluster ConfigMap for the database address and use each platform's secret manager to populate `workshop-db`. Replace the development MySQL pod with a managed database on a private, TLS-protected network. Keep one writable primary and test replica promotion before failover. Route traffic through regional ingress endpoints with health checks. Roll out to one region, verify health and error rates, then shift traffic and repeat in the next region. Use separate Terraform state per cluster to isolate changes.
 
 ## Infrastructure as code
 

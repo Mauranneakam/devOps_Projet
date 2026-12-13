@@ -34,3 +34,11 @@ build/
 
 
 /out/
+
+# Local credentials and cluster access
+.env
+.env.*
+!.env.example
+*.kubeconfig
+kubeconfig
+kubeconfig.*
