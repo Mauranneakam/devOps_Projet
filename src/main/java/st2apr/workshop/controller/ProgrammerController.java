@@ -33,9 +33,20 @@ public class ProgrammerController {
         programmerService.delOneProgrammers(id);
         
     }
-    @PutMapping("/{id}")
-    public Optional<Programmer> modifyProgrammer(@PathVariable Long id){
-        return programmerService.modifyProgrammer(id);
+    @PutMapping("/programmers/{id}")
+    public ResponseEntity<Programmer> modifyProgrammer(
+            @PathVariable Long id,
+            @RequestBody Programmer update) {
+        if (update.getFirstName() == null || update.getLastName() == null) {
+            return ResponseEntity.badRequest().build();
+        }
+        return ResponseEntity.of(programmerService.modifyProgrammer(id, update));
+    }
+
+    @PostMapping("/programmers")
+    public ResponseEntity<Programmer> createProgrammer(@RequestBody Programmer programmer) {
+        Programmer saved = programmerService.createProgrammer(programmer);
+        return ResponseEntity.status(201).body(saved);
     }
 
 
