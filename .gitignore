@@ -42,3 +42,16 @@ build/
 *.kubeconfig
 kubeconfig
 kubeconfig.*
+
+# Terraform runtime files, saved plans and private variable values
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.plan
+*.tfvars
+*.tfvars.json
+.terraform.tfstate.lock.info
+crash.log
+crash.*.log
+infra/*-config

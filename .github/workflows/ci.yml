@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/audrey
+      - landry
       - main
   pull_request:
 
@@ -14,6 +15,8 @@ jobs:
   build-and-test:
     name: Build and test
     runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
     permissions:
       contents: read
       packages: write
@@ -21,6 +24,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Set up Java 21
         uses: actions/setup-java@v5
@@ -31,7 +36,6 @@ jobs:
 
       - name: Run tests and package the application
         run: bash ./mvnw --batch-mode verify
-
 
       - name: Run SpotBugs static analysis
         run: bash ./mvnw --batch-mode com.github.spotbugs:spotbugs-maven-plugin:4.9.8.2:check
@@ -60,7 +64,8 @@ jobs:
           exit-code: '1'
 
       - name: Publish scanned image to GHCR
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/feature/audrey' || github.ref == 'refs/heads/main')
+        id: publish
+        if: github.event_name == 'push'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -68,4 +73,107 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker tag "workshop-api:${GITHUB_SHA}" "$image"
           docker push "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
           printf 'Published image: `%s`\n' "$image" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-dev:
+    name: Terraform and Kubernetes dev
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_VAR_cluster_name: workshop-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.12.2
+          terraform_wrapper: false
+
+      - name: Check formatting and deployment script
+        run: |
+          terraform -chdir=infra fmt -check -recursive -diff
+          bash -n k8s/deploy.sh
+
+      - name: Validate and plan the cluster
+        run: |
+          terraform -chdir=infra init -input=false
+          terraform -chdir=infra validate
+          terraform -chdir=infra plan -input=false -out=dev.tfplan
+
+      - name: Create the ephemeral kind cluster
+        id: cluster
+        run: terraform -chdir=infra apply -input=false dev.tfplan
+
+      - name: Validate and plan the namespace and quota
+        run: |
+          terraform -chdir=infra/namespace init -input=false
+          terraform -chdir=infra/namespace validate
+          terraform -chdir=infra/namespace plan -input=false -out=dev.tfplan
+
+      - name: Provision the namespace and quota
+        id: namespace
+        run: terraform -chdir=infra/namespace apply -input=false dev.tfplan
+
+      - name: Check manifests against the cluster
+        run: |
+          KUBECONFIG="$(terraform -chdir=infra output -raw kubeconfig_path)"
+          export KUBECONFIG
+          ns="$(terraform -chdir=infra/namespace output -raw namespace)"
+          kubectl -n "$ns" wait --for=jsonpath='{.status.hard.pods}' resourcequota/workshop-budget --timeout=60s
+          kubectl -n "$ns" apply --dry-run=server -f k8s/config.yaml -f k8s/mysql.yaml -f k8s/service.yaml
+          sed -e "s|__IMAGE__|workshop-api:$GITHUB_SHA|g" -e "s|__COMMIT__|$GITHUB_SHA|g" k8s/deployment.yaml |
+            kubectl -n "$ns" apply --dry-run=server -f -
+
+      - name: Pull the scanned GHCR image and load it into kind
+        if: github.event_name == 'push'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.build-and-test.outputs.image }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE" == "ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA" ]]
+          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.31.0/kind-linux-amd64 -o "$RUNNER_TEMP/kind"
+          echo "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa  $RUNNER_TEMP/kind" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/kind"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker pull "$IMAGE"
+          "$RUNNER_TEMP/kind" load docker-image "$IMAGE" --name "$(terraform -chdir=infra output -raw cluster_name)"
+
+      - name: Deploy both replicas and verify /health is UP
+        if: github.event_name == 'push'
+        env:
+          IMAGE: ${{ needs.build-and-test.outputs.image }}
+        run: |
+          KUBECONFIG="$(terraform -chdir=infra output -raw kubeconfig_path)"
+          export KUBECONFIG
+          ns="$(terraform -chdir=infra/namespace output -raw namespace)"
+          bash k8s/deploy.sh "$ns" "$IMAGE"
+          echo "Deployed $IMAGE to $ns. Both replicas are ready and /health returned UP." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Show pod status on failure
+        if: failure() && steps.namespace.outcome == 'success'
+        run: |
+          KUBECONFIG="$(terraform -chdir=infra output -raw kubeconfig_path)"
+          export KUBECONFIG
+          kubectl -n "$(terraform -chdir=infra/namespace output -raw namespace)" get deployment,pods,svc,pvc
+          kubectl -n "$(terraform -chdir=infra/namespace output -raw namespace)" get events --sort-by=.lastTimestamp
+
+      - name: Destroy the namespace and quota
+        if: always() && (steps.namespace.outcome == 'success' || steps.namespace.outcome == 'failure')
+        run: terraform -chdir=infra/namespace destroy -input=false -auto-approve
+
+      - name: Destroy the ephemeral cluster
+        if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
+        run: terraform -chdir=infra destroy -input=false -auto-approve
