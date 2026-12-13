@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: workshop-config
+data:
+  DB_URL: jdbc:mysql://workshop-mysql:3306/st2apr_workshop
+  DB_USER: workshop
+  MYSQL_DATABASE: st2apr_workshop
+  MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+---
+# The MySQL entrypoint runs this once on a new volume, before opening port 3306.
+# Match Programmer.java so both replicas can keep Hibernate's ddl-auto=validate.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: workshop-schema
+data:
+  01-programmer.sql: |
+    CREATE TABLE IF NOT EXISTS programmer (
+      id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      last_name VARCHAR(100) NOT NULL,
+      first_name VARCHAR(100) NOT NULL,
+      address VARCHAR(255),
+      expertise_language VARCHAR(255),
+      favorite_book VARCHAR(255),
+      salary DECIMAL(38, 2)
+    );

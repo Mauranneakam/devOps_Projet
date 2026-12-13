@@ -174,26 +174,103 @@ Invoke-WebRequest -UseBasicParsing 'http://localhost:8081/programmers' |
 
 The local Docker smoke test returned `UP` for `/health` and HTTP `200` with `[]` for `/programmers`. The container logs confirmed a MySQL connection and showed the application startup message in JSON.
 
-## 6. Continuous integration
+## 6. Continuous integration and deployment
 
-The GitHub Actions workflow is defined in `.github/workflows/ci.yml`. It runs on pull requests and on pushes to `feature/audrey` and `main`. The `Build and test` job uses Java 21 and runs `bash ./mvnw --batch-mode verify` to build the application and execute its test suite.
+GitHub Actions runs `.github/workflows/ci.yml` on pull requests and pushes to `main`, `landry` and `feature/audrey`. Maven verifies the Java 21 application. SpotBugs checks the source build and Trivy scans both the JAR and Docker image. A failed test or critical scan blocks publication and deployment.
 
-The Maven build and tests have been verified locally. The first GitHub Actions run is pending verification.
+The second job provisions a disposable dev cluster on a separate runner and checks the manifests with server-side dry runs. Pull requests stop at that check and cleanup. For a push, the build job first publishes the scanned image as `ghcr.io/mauranneakam/devops_projet:<full-commit-sha>`. The deployment job checks the exact tag, pulls it with read-only package access and loads it into kind. The registry token stays on the runner. No long-lived cluster credentials or database passwords are required in GitHub.
 
-### Remaining CI/CD work
+To review a run, open **Actions > CI > Terraform and Kubernetes dev**. Check both plans, the rollout history, the HTTP checks and the two destroy steps. A failed health check fails the job. The summary records the verified image on success. The cluster exists only for this run. Use the local procedure below to inspect a running environment or rehearse a rollback.
 
-- Add static analysis.
-- Add dependency and container image scans, and block publication when a scan finds a critical vulnerability.
-- Publish the Docker image with the Git commit SHA as its tag.
-- Automate deployment to the team environment.
+## 7. Kubernetes deployment (R4)
 
-## Kubernetes and deployment
+Use a fresh single-node kind cluster with the default storage class. Section 8 covers provisioning. Install Docker, kind, kubectl, Bash, OpenSSL, curl and jq. On Windows, use Git Bash for the Bash blocks below and make sure `jq.exe` is on PATH. Use a clean checkout so the tag identifies the code being built.
 
-*To be completed by the team.*
+### Deploy and check the API
 
-## Infrastructure as code
+For a cluster named `workshop-dev` and an existing namespace named `dev`, run these commands from the repository root. The local build needs Java 21. CI uses the scanned image instead.
 
-*To be completed by the team.*
+```bash
+kubectl config current-context  # expect kind-workshop-dev
+image="workshop-api:$(git rev-parse HEAD)"
+bash ./mvnw --batch-mode clean verify &&
+  docker build -t "$image" . &&
+  kind load docker-image "$image" --name workshop-dev &&
+  bash k8s/deploy.sh dev "$image"
+```
+
+The deploy script generates the `workshop-db` Secret inside the namespace on first use and reuses it on subsequent rollouts. The API reads `DB_URL` and `DB_USER` from the ConfigMap and only `DB_PASSWORD` from the Secret. MySQL also receives a separate root password. Do not copy credentials into manifests, screenshots or logs.
+
+- The MySQL Service resolves to `workshop-mysql:3306`. One MySQL pod uses a 1 GiB claim and the Recreate strategy to avoid concurrent writers. The entrypoint initializes the table on an empty volume. Readiness queries it with the application account before the API starts. Later schema changes require a migration.
+- The API Service routes port 8080 to ready pods. Startup and liveness use `/health/liveness`. Readiness uses `/health`, including database availability. A database outage takes the API out of service without causing a restart loop.
+- The Deployment keeps two replicas with CPU and memory requests and limits. RollingUpdate adds at most one extra pod and allows zero unavailable replicas. The script waits for both updated replicas, checks the exact image and verifies `/health` returns JSON with `status` equal to `UP` and `/programmers` returns an array.
+
+To inspect the deployment, run the following commands. The final command holds the terminal open. Visit [health](http://127.0.0.1:18080/health) or [metrics](http://127.0.0.1:18080/prometheus) and press Ctrl+C to stop forwarding.
+
+```bash
+kubectl -n dev get pods,svc,pvc
+kubectl -n dev get pods -L app.kubernetes.io/version
+kubectl -n dev rollout history deployment/workshop-api
+kubectl -n dev port-forward service/workshop-api 18080:8080
+```
+
+### Trace and roll back a release
+
+Redeploy from another commit on the same cluster to create a second revision. Each revision records the image and full commit SHA in its change cause and pod template. The Deployment retains ten old ReplicaSets. After confirming the previous image is still available on the node, roll back and check the result.
+
+```bash
+kubectl -n dev rollout undo deployment/workshop-api
+kubectl -n dev rollout status deployment/workshop-api --timeout=5m
+kubectl -n dev rollout history deployment/workshop-api
+```
+
+### Hybrid or multi-cloud deployment
+
+Deploy the same SHA-tagged image to each cluster using a read-only registry identity. Supply a per-cluster ConfigMap for the database address and use each platform's secret manager to populate `workshop-db`. Replace the development MySQL pod with a managed database on a private, TLS-protected network. Keep one writable primary and test replica promotion before failover. Route traffic through regional ingress endpoints with health checks. Roll out to one region, verify health and error rates, then shift traffic and repeat in the next region. Use separate Terraform state per cluster to isolate changes.
+
+## 8. Infrastructure as Code (R5)
+
+### Create a local environment
+
+Start Docker Desktop in Linux container mode. Use Terraform 1.12.2, kind 0.31.0, a kubectl client compatible with Kubernetes 1.35 and the tools listed in section 7. The kind node image and Terraform provider versions are pinned. Run the Bash blocks from the repository root in one shell.
+
+The first Terraform root, `infra/`, provisions the cluster and writes a dedicated kubeconfig. The second, `infra/namespace/`, uses that file to provision the namespace and ResourceQuota. This order lets the Kubernetes provider connect to a live API server during planning.
+
+```bash
+(
+  set -e
+  terraform -chdir=infra fmt -check -recursive
+  for root in infra infra/namespace; do
+    terraform -chdir="$root" init
+    terraform -chdir="$root" validate
+    terraform -chdir="$root" plan -out=dev.tfplan
+    terraform -chdir="$root" apply dev.tfplan
+  done
+)
+```
+
+Check that both applies succeeded, then select the generated kubeconfig for this shell. Verify the namespace and quota before running the build and deploy commands in section 7.
+
+```bash
+export KUBECONFIG="$(terraform -chdir=infra output -raw kubeconfig_path)"
+terraform -chdir=infra output cluster_name
+terraform -chdir=infra/namespace output
+kubectl -n dev get resourcequota
+```
+
+The defaults are `cluster_name=workshop-dev` and `namespace=dev`. To customize them, export `TF_VAR_cluster_name` and `TF_VAR_namespace` before planning, use those names in section 7 and retain the variables until teardown. Use one environment per checkout. CI includes the run ID and attempt in the cluster name.
+
+### State and cleanup
+
+Each Terraform root keeps local state in its own directory. Keep both states until destruction. They are private to the current checkout or isolated runner. Never commit or upload state, backups, plans, credentials or `.terraform/`. The cluster state can contain a client key. Store local files on an encrypted disk with user-only access. For shared infrastructure use an encrypted remote backend with access control, state locking and separate keys per environment and root.
+
+Destroy the namespace first while its API server is reachable. These commands remove the database volume and all development data. Review each plan before confirming. CI performs both steps automatically, including after a failed rollout.
+
+```bash
+terraform -chdir=infra/namespace destroy &&
+  terraform -chdir=infra destroy &&
+  unset KUBECONFIG
+```
 
 ## Monitoring, log collection, and incident response
 
