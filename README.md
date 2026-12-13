@@ -7,7 +7,6 @@
 | AKAM AKAM Mauranne |
 | Djumo Audrey |
 | SILEDJIE Roland |
-| WANKO Ramses |
 
 ## Project overview
 
@@ -274,4 +273,155 @@ terraform -chdir=infra/namespace destroy &&
 
 ## Monitoring, log collection, and incident response
 
-*To be completed by the team.*
+## 9. Observability (R6)
+
+
+Metrics are collected by Prometheus and shown in a Grafana dashboard. Two symptom-based alerts watch the API. Logs are collected by Promtail and stored in Loki. The monitoring stack runs in the `monitoring` namespace and watches the API in `dev`.
+
+
+| Signal | Tool | Source in this repository |
+| --- | --- | --- |
+| Metrics | Prometheus (kube-prometheus-stack) | `GET /prometheus`, scraped via `monitoring/servicemonitor.yaml` |
+| Alerts | Prometheus rules | `monitoring/prometheusrule.yaml` |
+| Dashboard | Grafana | `monitoring/dashboards/workshop.json` |
+| Logs | Loki and Promtail | Structured JSON on stdout |
+
+
+### 9.1 Install
+
+
+Requires the kind cluster and the API deployed in `dev` (section 7).
+
+
+```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo add grafana https://grafana.github.io/helm-charts
+helm repo update
+
+
+kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
+helm upgrade --install monitoring prometheus-community/kube-prometheus-stack -n monitoring --wait --timeout 10m
+helm upgrade --install loki grafana/loki-stack -n monitoring \
+  --set grafana.enabled=false \
+  --set promtail.enabled=true \
+  --set loki.persistence.enabled=false \
+  --wait --timeout 5m
+
+
+kubectl apply -f monitoring/servicemonitor.yaml
+kubectl apply -f monitoring/prometheusrule.yaml
+```
+
+
+The Helm release name must be `monitoring`. The ServiceMonitor and PrometheusRule need the label `release: monitoring` to be picked up. `grafana.enabled=false` skips a second Grafana, since the one from kube-prometheus-stack is reused.
+
+
+### 9.2 Open the interfaces
+
+
+Run each command in its own terminal and keep it open:
+
+
+```bash
+kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090
+kubectl -n monitoring port-forward svc/monitoring-grafana 3001:80
+kubectl -n dev port-forward service/workshop-api 18080:8080
+```
+
+
+- Prometheus: http://localhost:9090/targets (target `workshop-api` must be `UP`) and http://localhost:9090/alerts
+- Grafana: http://localhost:3001, user `admin`. Get the password with:
+
+
+```bash
+kubectl -n monitoring get secret monitoring-grafana -o jsonpath="{.data.admin-password}" | base64 -d; echo
+```
+
+
+### 9.3 Metrics and SLO
+
+
+The API exposes Micrometer metrics on `/prometheus`. The main series is `http_server_requests_seconds_count`, labelled with `uri`, `method` and `status`.
+
+
+- **SLI:** proportion of HTTP requests that do not return a 5xx status.
+- **SLO:** 99.9 % of requests are non-5xx over a rolling 30-day window.
+- **Error budget:** 0.1 %, about 43 minutes of failure per month.
+- **Secondary latency objective:** p95 below 500 ms.
+
+
+| Golden signal | PromQL |
+| --- | --- |
+| Traffic | `sum(rate(http_server_requests_seconds_count[5m]))` |
+| Errors | `sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m])) / sum(rate(http_server_requests_seconds_count[5m]))` |
+| Latency (p95) | `histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))` |
+| Saturation (JVM heap) | `sum by (pod) (jvm_memory_used_bytes{area="heap", namespace="dev"})` |
+| Availability (30 days) | `1 - (sum(increase(http_server_requests_seconds_count{status=~"5.."}[30d])) / sum(increase(http_server_requests_seconds_count[30d])))` |
+
+
+### 9.4 Alerts
+
+
+| Alert | Condition | Severity | Meaning |
+| --- | --- | --- | --- |
+| `HighErrorRate` | 5xx ratio above 10 % for 2 minutes | critical | Users receive errors |
+| `HighLatency` | p95 above 500 ms for 5 minutes | warning | Users wait too long |
+
+
+Both alerts measure user-facing symptoms, not causes. `for:` filters short spikes, and `severity` sets urgency. Each alert points to `docs/runbook.md`.
+
+
+### 9.5 Dashboard
+
+
+`Workshop - Golden Signals` has four panels: traffic, errors, latency and saturation. The JSON file is an export from Grafana (**Dashboard settings > JSON Model**), not a hand-written file.
+
+
+To import it: **Dashboards > New > Import**, upload `monitoring/dashboards/workshop.json`, and select the Prometheus data source.
+
+
+### 9.6 Centralized logs (Loki)
+
+
+Add Loki in Grafana: **Connections > Data sources > Add data source > Loki**, URL `http://loki:3100`, then **Save & test**.
+
+
+Example LogQL queries (Grafana > Explore > Loki):
+
+
+| Query | Purpose |
+| --- | --- |
+| `{namespace="dev"}` | All application logs |
+| `{namespace="dev"} \|= "ERROR"` | Lines containing `ERROR` |
+| `{namespace="dev"} \| json \| level="ERROR"` | Errors filtered on the JSON field `level` |
+| `sum by (level) (count_over_time({namespace="dev"} \| json [5m]))` | Log volume per level |
+
+
+If the first query returns nothing, open a log line in Explore to check its labels and adjust the selector.
+
+
+### 9.7 Test routes
+
+
+> `GET /slow` (random latency up to 2 s) and `GET /boom` (HTTP 500 about 30 % of the time) are defined in `TestController`. They generate latency and errors to exercise the alerts and the incident. Remove them before any production use.
+
+
+## 10. Incident and postmortem (R7)
+
+
+The incident is a real fault: `/boom` returns HTTP 500 for about 30 % of requests, which drives the error ratio above the alert threshold. The lifecycle is **detect, mitigate, fix, verify, all-clear**.
+
+
+| Step | What to do | Evidence |
+| --- | --- | --- |
+| Detect | Alert `HighErrorRate` goes to FIRING | Prometheus `/alerts` |
+| Mitigate | Stop the load, check whether a rollback helps | `kubectl -n dev rollout history deployment/workshop-api` |
+| Fix | Remove the 5xx from `/boom` (or the route), commit, redeploy | Git commit SHA, rollout |
+| Verify | `/boom` returns 200, error ratio below 1 % | `curl`, Grafana |
+| All-clear | Alert back to `inactive` | Prometheus `/alerts` |
+
+
+Documents:
+- `docs/incident-timeline.md`: timestamped events, with the source of each observation.
+- `docs/postmortem.md`: blameless analysis, timeline, root cause (5 Whys), actions with owner and deadline.
+- `docs/runbook.md`: two failure scenarios, HighErrorRate after a release and API not ready because the database is down.

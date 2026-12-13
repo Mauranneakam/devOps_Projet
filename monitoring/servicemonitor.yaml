@@ -1,7 +1,7 @@
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: workshop
+  name: workshop-api
   namespace: monitoring
   labels:
     release: monitoring
@@ -10,8 +10,8 @@ spec:
     matchNames: ["dev"]
   selector:
     matchLabels:
-      app: workshop
+      app.kubernetes.io/name: workshop-api
   endpoints:
     - port: http
-      path: /actuator/prometheus
+      path: /prometheus
       interval: 15s

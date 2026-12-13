@@ -19,7 +19,7 @@ spec:
             severity: critical
           annotations:
             summary: "Taux d'erreur 5xx au-dessus de 10 %"
-            runbook: "https://github.com/Mauranneakam/devOps_Projet/blob/main/docs/runbook.md"
+            runbook: "https://github.com/Mauranneakam/devOps_Projet/blob/mauranne/docs/runbook.md"
         - alert: HighLatency
           expr: |
             histogram_quantile(0.95,
@@ -30,4 +30,5 @@ spec:
             severity: warning
           annotations:
             summary: "Latence p95 au-dessus de 500 ms"
-            runbook: "https://github.com/Mauranneakam/devOps_Projet/blob/main/docs/runbook.md"
+            runbook: "https://github.com/Mauranneakam/devOps_Projet/blob/mauranne/docs/runbook.md"
+            
