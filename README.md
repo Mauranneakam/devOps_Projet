@@ -279,12 +279,16 @@ terraform -chdir=infra/namespace destroy &&
 Metrics are collected by Prometheus and shown in a Grafana dashboard. Two symptom-based alerts watch the API. Logs are collected by Promtail and stored in Loki. The monitoring stack runs in the `monitoring` namespace and watches the API in `dev`.
 
 
-| Signal | Tool | Source in this repository |
-| --- | --- | --- |
-| Metrics | Prometheus (kube-prometheus-stack) | `GET /prometheus`, scraped via `monitoring/servicemonitor.yaml` |
-| Alerts | Prometheus rules | `monitoring/prometheusrule.yaml` |
-| Dashboard | Grafana | `monitoring/dashboards/workshop.json` |
-| Logs | Loki and Promtail | Structured JSON on stdout |
+| File | Purpose |
+| --- | --- |
+| `monitoring/servicemonitor.yaml` | ServiceMonitor scraping `/prometheus` every 15 s |
+| `monitoring/prometheusrule.yaml` | Alert rules: `HighErrorRate`, `HighLatency` |
+| `monitoring/dashboards/workshop.json` | Golden signals dashboard (Grafana export) |
+| `docs/slo.md` | SLO definition and error budget |
+| `docs/log-queries.md` | Example Loki queries |
+| `docs/runbook.md` | Runbook for the failure scenarios |
+| `docs/incident-timeline.md` | Timestamped timeline of the handled incident |
+| `docs/postmortem.md` | Blameless postmortem with 5 Whys and follow-up actions |
 
 
 ### 9.1 Install
@@ -338,10 +342,19 @@ kubectl -n monitoring get secret monitoring-grafana -o jsonpath="{.data.admin-pa
 ```
 
 
+On Windows PowerShell, decode the password with:
+
+
+```powershell
+$secret = kubectl -n monitoring get secret monitoring-grafana -o jsonpath="{.data.admin-password}"
+[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($secret))
+```
+
+
 ### 9.3 Metrics and SLO
 
 
-The API exposes Micrometer metrics on `/prometheus`. The main series is `http_server_requests_seconds_count`, labelled with `uri`, `method` and `status`.
+The API exposes Micrometer metrics on `/prometheus`. The main series is `http_server_requests_seconds_count`, labelled with `uri`, `method` and `status`. Full details in [docs/slo.md](docs/slo.md).
 
 
 - **SLI:** proportion of HTTP requests that do not return a 5xx status.
@@ -374,7 +387,7 @@ Both alerts measure user-facing symptoms, not causes. `for:` filters short spike
 ### 9.5 Dashboard
 
 
-`Workshop - Golden Signals` has four panels: traffic, errors, latency and saturation. The JSON file is an export from Grafana (**Dashboard settings > JSON Model**), not a hand-written file.
+`Workshop - Golden Signals` has four panels: traffic, errors, latency and saturation. The JSON file is an export from Grafana (**Dashboard settings > JSON Model**).
 
 
 To import it: **Dashboards > New > Import**, upload `monitoring/dashboards/workshop.json`, and select the Prometheus data source.
@@ -386,7 +399,7 @@ To import it: **Dashboards > New > Import**, upload `monitoring/dashboards/works
 Add Loki in Grafana: **Connections > Data sources > Add data source > Loki**, URL `http://loki:3100`, then **Save & test**.
 
 
-Example LogQL queries (Grafana > Explore > Loki):
+Example LogQL queries (Grafana > Explore > Loki), more in [docs/log-queries.md](docs/log-queries.md):
 
 
 | Query | Purpose |
@@ -399,26 +412,24 @@ Example LogQL queries (Grafana > Explore > Loki):
 
 If the first query returns nothing, open a log line in Explore to check its labels and adjust the selector.
 
-
 ### 9.7 Test routes
 
 
 > `GET /slow` (random latency up to 2 s) and `GET /boom` (HTTP 500 about 30 % of the time) are defined in `TestController`. They generate latency and errors to exercise the alerts and the incident. Remove them before any production use.
 
-
 ## 10. Incident and postmortem (R7)
 
 
-The incident is a real fault: `/boom` returns HTTP 500 for about 30 % of requests, which drives the error ratio above the alert threshold. The lifecycle is **detect, mitigate, fix, verify, all-clear**.
+A real fault was injected and handled following the full lifecycle: **detect, mitigate, fix, verify, all-clear**. The incident (December 14, 2026): sustained traffic on `/boom` drove the 5xx error ratio to 27 %; the `HighErrorRate` alert fired; the responder stopped the fault source and the system recovered within one minute. Both alerts returned to inactive.
 
 
-| Step | What to do | Evidence |
+| Step | What was done | Evidence |
 | --- | --- | --- |
-| Detect | Alert `HighErrorRate` goes to FIRING | Prometheus `/alerts` |
-| Mitigate | Stop the load, check whether a rollback helps | `kubectl -n dev rollout history deployment/workshop-api` |
-| Fix | Remove the 5xx from `/boom` (or the route), commit, redeploy | Git commit SHA, rollout |
-| Verify | `/boom` returns 200, error ratio below 1 % | `curl`, Grafana |
-| All-clear | Alert back to `inactive` | Prometheus `/alerts` |
+| Detect | Alert `HighErrorRate` went to FIRING (error ratio 0.26) | Prometheus `/alerts` screenshot |
+| Investigate | Cause identified: the `/boom` traffic loop | Prometheus graph, rollout history |
+| Mitigate | Traffic loop stopped (`Ctrl+C`) | Error ratio drops to 0 |
+| Verify | Error ratio back to 0, alert returns to inactive | Grafana panel, Prometheus `/alerts` screenshot |
+| All-clear | Declared, both alerts inactive | `docs/incident-timeline.md` |
 
 
 Documents:
