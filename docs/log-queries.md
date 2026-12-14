@@ -15,3 +15,15 @@ In Grafana: **Explore → Loki**, paste a query.
 
 If the first query returns nothing, open a log line in Explore to check its labels
 and adjust the selector.
+## Evidence
+
+Logs of the dev namespace visible in Grafana Explore (Grafana → Explore → Loki):
+
+![Loki dev logs](screenshots/loki-dev-logs.png)
+
+Errors filtered on the JSON field `level` — the documented query in action:
+
+![Loki dev errors](screenshots/loki-dev-errors.png)
+
+> Note: the "Logs volume" panel may show a parse error on older Loki versions —
+> it is a Grafana cosmetic issue and does not affect the log results.
