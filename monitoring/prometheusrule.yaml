@@ -1,0 +1,33 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: workshop-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: workshop
+      rules:
+        - alert: HighErrorRate
+          expr: |
+            sum(rate(http_server_requests_seconds_count{status=~"5.."}[2m]))
+              /
+            sum(rate(http_server_requests_seconds_count[2m])) > 0.10
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Taux d'erreur 5xx au-dessus de 10 %"
+            runbook: "https://github.com/Mauranneakam/devOps_Projet/blob/main/docs/runbook.md"
+        - alert: HighLatency
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le) (rate(http_server_requests_seconds_bucket[5m]))
+            ) > 0.5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Latence p95 au-dessus de 500 ms"
+            runbook: "https://github.com/Mauranneakam/devOps_Projet/blob/main/docs/runbook.md"
