@@ -22,7 +22,7 @@ This section covers the application, local database setup, automated tests, Dock
 
 The repository includes the Maven Wrapper. Run the commands from the repository root.
 
-## 1. Start MySQL locally
+## 1. Start MySQL locally *(Setup shared by the team)*
 
 Run this block the first time you set up the project. PowerShell generates a password for the local `workshop` database user. MySQL receives it as `MYSQL_PASSWORD`, and the application uses the same value as `DB_PASSWORD`.
 
@@ -47,7 +47,7 @@ docker logs --tail 10 workshop-mysql
 
 Each teammate can run these commands on their own machine. The same setup works with a different generated password on each installation.
 
-## 2. Run the API from source
+## 2. Run the API from source *(Setup shared by the team)*
 
 The application normally validates the database schema on startup. For a fresh local database, run it once with the following command to let Hibernate create the `programmer` table.
 
@@ -65,7 +65,7 @@ $env:DB_PASSWORD = docker exec workshop-mysql printenv MYSQL_PASSWORD
 
 If the existing MySQL container is stopped, run `docker start workshop-mysql` first and wait for MySQL to be ready. Reuse its original password with the command above.
 
-### Database configuration
+### Database configuration *(Setup shared by the team)*
 
 | Variable | Local value |
 | --- | --- |
@@ -84,7 +84,7 @@ Invoke-WebRequest -UseBasicParsing 'http://localhost:8080/programmers' |
 
 The health endpoint should return `UP`. The list endpoint should return HTTP `200` and `[]` when the table is empty.
 
-### CRUD endpoints
+### CRUD endpoints *(Setup shared by the team)*
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -107,7 +107,7 @@ During local verification, a POST created an Ada Lovelace test record and return
 
 The local Maven run completed with **3 tests passed, 0 failures, and 0 errors**. The test suite can run without starting the local MySQL container.
 
-## 4. Check health, metrics, and logs
+## 4. Check health, metrics, and logs *(Setup shared by the team)*
 
 | Signal | Where to check |
 | --- | --- |
@@ -127,7 +127,7 @@ curl.exe --fail --silent --show-error http://localhost:8080/prometheus |
     Select-Object -First 10
 ```
 
-## 5. Build and run the Docker image
+## 5. Build and run the Docker image *(Owner: Audrey)*
 
 Build the executable JAR and then build the image.
 
@@ -173,7 +173,7 @@ Invoke-WebRequest -UseBasicParsing 'http://localhost:8081/programmers' |
 
 The local Docker smoke test returned `UP` for `/health` and HTTP `200` with `[]` for `/programmers`. The container logs confirmed a MySQL connection and showed the application startup message in JSON.
 
-## 6. Continuous integration and deployment
+## 6. Continuous integration and deployment *(Owner: Audrey)*
 
 GitHub Actions runs `.github/workflows/ci.yml` on pull requests and pushes to `main`, `landry` and `feature/audrey`. Maven verifies the Java 21 application. SpotBugs checks the source build and Trivy scans both the JAR and Docker image. A failed test or critical scan blocks publication and deployment.
 
@@ -181,7 +181,7 @@ The second job provisions a disposable dev cluster on a separate runner and chec
 
 To review a run, open **Actions > CI > Terraform and Kubernetes dev**. Check both plans, the rollout history, the HTTP checks and the two destroy steps. A failed health check fails the job. The summary records the verified image on success. The cluster exists only for this run. Use the local procedure below to inspect a running environment or rehearse a rollback.
 
-## 7. Kubernetes deployment (R4)
+## 7. Kubernetes deployment (R4) *(Owner: Roland)*
 
 Use a fresh single-node kind cluster with the default storage class. Section 8 covers provisioning. Install Docker, kind, kubectl, Bash, OpenSSL, curl and jq. On Windows, use Git Bash for the Bash blocks below and make sure `jq.exe` is on PATH. Use a clean checkout so the tag identifies the code being built.
 
@@ -227,7 +227,7 @@ kubectl -n dev rollout history deployment/workshop-api
 
 Deploy the same SHA-tagged image to each cluster using a read-only registry identity. Supply a per-cluster ConfigMap for the database address and use each platform's secret manager to populate `workshop-db`. Replace the development MySQL pod with a managed database on a private, TLS-protected network. Keep one writable primary and test replica promotion before failover. Route traffic through regional ingress endpoints with health checks. Roll out to one region, verify health and error rates, then shift traffic and repeat in the next region. Use separate Terraform state per cluster to isolate changes.
 
-## 8. Infrastructure as Code (R5)
+## 8. Infrastructure as Code (R5)*(Owner: Roland)*
 
 ### Create a local environment
 
@@ -273,7 +273,7 @@ terraform -chdir=infra/namespace destroy &&
 
 ## Monitoring, log collection, and incident response
 
-## 9. Observability (R6)
+## 9. Observability (R6)*(Owner: Mauranne)*
 
 
 Metrics are collected by Prometheus and shown in a Grafana dashboard. Two symptom-based alerts watch the API. Logs are collected by Promtail and stored in Loki. The monitoring stack runs in the `monitoring` namespace and watches the API in `dev`.
@@ -421,7 +421,7 @@ If the first query returns nothing, open a log line in Explore to check its labe
 
 > `GET /slow` (random latency up to 2 s) and `GET /boom` (HTTP 500 about 30 % of the time) are defined in `TestController`. They generate latency and errors to exercise the alerts and the incident. Remove them before any production use.
 
-## 10. Incident and postmortem (R7)
+## 10. Incident and postmortem (R7) *(Owner: Mauranne)*
 
 
 A real fault was injected and handled following the full lifecycle: **detect, mitigate, fix, verify, all-clear**. The incident (December 14, 2026): sustained traffic on `/boom` drove the 5xx error ratio to 27 %; the `HighErrorRate` alert fired; the responder stopped the fault source and the system recovered within one minute. Both alerts returned to inactive.
@@ -440,3 +440,8 @@ Documents:
 - `docs/incident-timeline.md`: timestamped events, with the source of each observation.
 - `docs/postmortem.md`: blameless analysis, timeline, root cause (5 Whys), actions with owner and deadline.
 - `docs/runbook.md`: two failure scenarios, HighErrorRate after a release and API not ready because the database is down.
+
+## 11. GenAI usage declaration *(Owner: Team)*
+
+## GenAI usage *(By Mauranne)*
+I used an AI assistant (Claude) during this project. It helped me structure the monitoring and incident documents, write parts of the README, and debug Kubernetes, Helm, Grafana and PowerShell commands. I checked each command by running it myself and verified the results: Prometheus targets, alert states, dashboard panels, Loki log queries and git history. The incident timestamps, metrics and screenshots come from my own test runs. I reviewed and edited every generated text before committing it.
