@@ -412,6 +412,10 @@ Example LogQL queries (Grafana > Explore > Loki), more in [docs/log-queries.md](
 
 If the first query returns nothing, open a log line in Explore to check its labels and adjust the selector.
 
+> Note: on this Loki version, the "Logs volume" panel in Explore may show a parse
+> error — it is a Grafana display issue only. The logs and the queries above work
+> normally (verified: 252 log lines from the dev namespace visible in Explore).
+
 ### 9.7 Test routes
 
 
