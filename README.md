@@ -16,16 +16,12 @@ This section covers the application, local database setup, automated tests, Dock
 
 ## Prerequisites
 
-- Java 21
+- JDK 21
 - Docker Desktop running with Linux containers
-- PowerShell for the commands in this guide
+- Windows PowerShell for the local commands below
 
-The repository includes the Maven Wrapper. Run the commands from the repository root.
-
-## 1. Start MySQL locally
-
-Open PowerShell at the repository root with Docker Desktop running. Check
-that the Maven Wrapper uses Java 21.
+Run the commands from the repository root, where `pom.xml` and `mvnw.cmd`
+are located. Check that the Maven Wrapper is using Java 21.
 
 ```powershell
 .\mvnw.cmd -version
@@ -33,7 +29,7 @@ that the Maven Wrapper uses Java 21.
 
 If Maven reports an older Java version, set `JAVA_HOME` to your installed
 JDK 21 directory and update `PATH` in the same terminal. Replace the example
-path below with your actual installation path.
+path with your actual JDK installation path.
 
 ```powershell
 $env:JAVA_HOME = 'C:\path\to\jdk-21'
@@ -41,9 +37,13 @@ $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 .\mvnw.cmd -version
 ```
 
-On the first run, create the MySQL container. PowerShell generates a local
-password for the `workshop` user. MySQL creates the `st2apr_workshop`
-database when it initializes.
+## 1. Start MySQL locally
+
+Each developer can run a local MySQL instance. The container initializes
+the `st2apr_workshop` database and creates the `workshop` user. PowerShell
+generates the password locally.
+
+### First installation
 
 ```powershell
 $env:MYSQL_PASSWORD = [guid]::NewGuid().ToString('N')
@@ -58,9 +58,10 @@ docker run -d --name workshop-mysql `
 ```
 
 If the container already exists, run `docker start workshop-mysql` to
-reuse it and its data. Check that MySQL accepts connections before starting
-the API. If it is still starting, wait a few seconds and retry until the
-command prints `1`.
+reuse it and its data.
+
+Check that MySQL accepts connections with the application account. If it
+is still starting, wait a few seconds and retry until the command prints `1`.
 
 ```powershell
 'SELECT 1;' | docker exec -i workshop-mysql sh -c `
@@ -69,8 +70,9 @@ command prints `1`.
 
 ## 2. Run the API from source
 
-In the same PowerShell terminal, configure the database connection.
-The password comes from the existing MySQL container.
+In the PowerShell terminal that will run Spring Boot, set the database
+connection variables. The password is read from the local MySQL container
+and supplied to the API at startup.
 
 ```powershell
 $env:DB_URL = 'jdbc:mysql://127.0.0.1:3307/st2apr_workshop'
@@ -78,23 +80,26 @@ $env:DB_USER = 'workshop'
 $env:DB_PASSWORD = docker exec workshop-mysql printenv MYSQL_PASSWORD
 ```
 
-On a fresh **local** database, run the following command once so Hibernate
-can create the `programmer` table.
+If port `8080` is already in use, run `$env:SERVER_PORT = '8082'` in this
+terminal before starting the API. Use the same port in the checks below.
+
+### Initialize a fresh local database
+
+Run the following command once on an empty local database. The temporary
+Hibernate setting creates the `programmer` table.
 
 ```powershell
 .\mvnw.cmd spring-boot:run "-Dspring-boot.run.arguments=--spring.jpa.hibernate.ddl-auto=update"
 ```
 
-When `Started WorkshopApplication` appears, stop the API with `Ctrl+C`.
-Then start it normally. Spring Boot validates the existing schema on
-subsequent starts.
+When `Started WorkshopApplication` appears, stop Spring Boot with `Ctrl+C`.
+Then use the normal launch command below. If the table already exists,
+start directly with this command. Spring Boot validates the existing schema
+during normal startup.
 
 ```powershell
 .\mvnw.cmd spring-boot:run
 ```
-
-If port `8080` is already in use, run `$env:SERVER_PORT = '8082'` in the
-API terminal before starting it. Use the same port in the checks below.
 
 ### Verify the API and MySQL integration
 
@@ -106,9 +111,9 @@ $api = 'http://localhost:8080' # Use 8082 if configured above
 (Invoke-RestMethod "$api/health").status
 
 $body = @{
-    firstName = 'Audrey'
-    lastName = 'DJUMO'
-    expertiseLanguage = 'Nodejs'
+    firstName = 'Ada'
+    lastName = 'Lovelace'
+    expertiseLanguage = 'Python'
 } | ConvertTo-Json
 
 $response = Invoke-WebRequest -UseBasicParsing -Method Post `
@@ -124,15 +129,146 @@ Invoke-RestMethod "$api/programmers/$($created.id)"
 The expected results are `UP`, HTTP `201`, and the saved record with its ID.
 Before adding the first record, `GET /programmers` returns an empty list (`[]`).
 
+To inspect the table directly in MySQL, run the following command and look
+for `programmer` in the output.
 
-CI run #21 on `main` (commit `3173414`) shows the build and test workflow
-running successfully in the integrated project. In GitHub Actions, open
-the `Build and test` job to see Maven build and test the application,
-SpotBugs analyze the compiled Java code, and Trivy scan the packaged
-dependencies and Docker image. The run also shows the successful
-publication of the scanned image to GHCR with the full commit SHA as
-its tag.
+```powershell
+'SHOW TABLES;' | docker exec -i workshop-mysql sh -c `
+    'MYSQL_PWD=$MYSQL_PASSWORD mysql -h 127.0.0.1 -u workshop -D st2apr_workshop'
+```
 
+### Programmer API endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/programmers` | List all programmers |
+| `GET` | `/programmers/{id}` | Retrieve a programmer by ID |
+| `POST` | `/programmers` | Create a programmer |
+| `PUT` | `/programmers/{id}` | Update a programmer |
+| `DELETE` | `/programmers/del/{id}` | Delete a programmer |
+
+During local verification, a POST created an Ada Lovelace test record and
+returned HTTP `201`. A PUT changed her expertise language from Java to
+Python. A subsequent GET returned the updated value. After the DELETE,
+the list endpoint returned HTTP `200` with an empty list.
+
+## 3. Run the automated tests
+
+```powershell
+.\mvnw.cmd test
+```
+
+- `ProgrammerServiceTest` uses Mockito to verify that an existing programmer
+  is updated and that an unknown ID produces an empty result without saving.
+- `WorkshopApplicationTests` checks that the Spring application context
+  starts with an in-memory H2 database.
+
+The local Maven run completed with **3 tests passed, 0 failures, and 0 errors**.
+The test suite can run without starting the local MySQL container.
+
+## 4. Check health, metrics, and logs
+
+| Signal | Where to check |
+| --- | --- |
+| Health | `GET /health` |
+| Prometheus metrics | `GET /prometheus` |
+| Structured logs | Spring Boot console or `docker logs workshop-api` |
+
+Spring Boot writes structured JSON logs in Logstash format to standard
+output. The logs include `@timestamp`, `level`, and `message`.
+
+To see examples of HTTP and JVM metrics, send a request to the API and
+inspect the Prometheus endpoint.
+
+```powershell
+$api = 'http://localhost:8080' # Use 8082 if configured in section 2
+Invoke-RestMethod "$api/programmers" | Out-Null
+
+curl.exe --fail --silent --show-error "$api/prometheus" |
+    Select-String '^(http_server_requests_seconds_count|jvm_memory_used_bytes)\{' |
+    Select-Object -First 10
+```
+
+## 5. Build and run the Docker image — Audrey
+
+Build the executable JAR, build the image, and check the container user.
+
+```powershell
+.\mvnw.cmd clean package
+docker build --tag workshop-api:local .
+docker run --rm --entrypoint id workshop-api:local
+```
+
+The image uses a Java 21 JRE base pinned by digest and runs as UID and GID
+`10001`. The Docker build copies the packaged JAR into the image. Database
+credentials are supplied at container startup.
+
+Before starting the API container, complete the local schema initialization
+in section 2. For the first containerized run, create a Docker network and
+connect the existing MySQL container to it.
+
+```powershell
+docker network create workshop-net
+docker network connect workshop-net workshop-mysql
+```
+
+Start the API container.
+
+```powershell
+$env:DB_PASSWORD = docker exec workshop-mysql printenv MYSQL_PASSWORD
+
+docker run -d --name workshop-api `
+    --network workshop-net `
+    -p 127.0.0.1:8081:8080 `
+    -e "DB_URL=jdbc:mysql://workshop-mysql:3306/st2apr_workshop" `
+    -e "DB_USER=workshop" `
+    -e DB_PASSWORD `
+    workshop-api:local
+```
+
+Inside the Docker network, the API connects to MySQL at `workshop-mysql:3306`.
+From the host, use port `8081` to reach the containerized API.
+
+```powershell
+docker logs --tail 25 workshop-api
+
+(Invoke-RestMethod 'http://localhost:8081/health').status
+
+Invoke-WebRequest -UseBasicParsing 'http://localhost:8081/programmers' |
+    Select-Object StatusCode, Content
+```
+
+The local Docker smoke test returned `UP` for `/health` and HTTP `200`
+for `/programmers`. The container logs confirmed a MySQL connection
+and showed the application startup message in JSON.
+
+## 6. Continuous integration and deployment
+
+GitHub Actions runs `.github/workflows/ci.yml`. In the **Build and test**
+job, Maven builds and tests the Java 21 application. SpotBugs analyzes
+the compiled Java code, and Trivy scans both the packaged dependencies
+and the Docker image. A failed test or a critical vulnerability blocks
+image publication.
+
+After the checks pass on a publishing run, the workflow pushes the scanned
+image to GitHub Container Registry with the full Git commit SHA as its tag.
+
+```text
+ghcr.io/mauranneakam/devops_projet:<full-commit-sha>
+```
+
+To see these steps in the integrated project, open **Actions → CI → run #21**
+on `main` (commit `3173414`). In **Build and test**, check the Maven build
+and tests, the SpotBugs analysis, both Trivy scans, and **Publish scanned, 
+image to GHCR**.
+
+## Individual contributions
+
+**Audrey.** I connected the Spring Boot API to MySQL and verified the CRUD
+operations. I added automated tests, a health endpoint, Prometheus metrics,
+and structured JSON logs. I packaged the application in a non-root Docker
+image and configured the CI workflow to build, test, scan, and publish
+the image to GHCR with the full commit SHA as its tag.
 
 ## 7. Kubernetes deployment (R4) *(Owner: Roland)*
 
