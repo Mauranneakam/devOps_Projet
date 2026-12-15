@@ -22,13 +22,31 @@ This section covers the application, local database setup, automated tests, Dock
 
 The repository includes the Maven Wrapper. Run the commands from the repository root.
 
-## 1. Start MySQL locally *(Setup shared by the team)*
+## 1. Start MySQL locally
 
-Run this block the first time you set up the project. PowerShell generates a password for the local `workshop` database user. MySQL receives it as `MYSQL_PASSWORD`, and the application uses the same value as `DB_PASSWORD`.
+Open PowerShell at the repository root with Docker Desktop running. Check
+that the Maven Wrapper uses Java 21.
 
 ```powershell
-$env:DB_PASSWORD = [guid]::NewGuid().ToString('N')
-$env:MYSQL_PASSWORD = $env:DB_PASSWORD
+.\mvnw.cmd -version
+```
+
+If Maven reports an older Java version, set `JAVA_HOME` to your installed
+JDK 21 directory and update `PATH` in the same terminal. Replace the example
+path below with your actual installation path.
+
+```powershell
+$env:JAVA_HOME = 'C:\path\to\jdk-21'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+.\mvnw.cmd -version
+```
+
+On the first run, create the MySQL container. PowerShell generates a local
+password for the `workshop` user. MySQL creates the `st2apr_workshop`
+database when it initializes.
+
+```powershell
+$env:MYSQL_PASSWORD = [guid]::NewGuid().ToString('N')
 
 docker run -d --name workshop-mysql `
     -p 127.0.0.1:3307:3306 `
@@ -39,147 +57,82 @@ docker run -d --name workshop-mysql `
     mysql:8.4
 ```
 
-Check startup with the following command. Wait for the final `ready for connections` message on port `3306`. Keep any logs containing the generated MySQL root password out of screenshots and commits.
+If the container already exists, run `docker start workshop-mysql` to
+reuse it and its data. Check that MySQL accepts connections before starting
+the API. If it is still starting, wait a few seconds and retry until the
+command prints `1`.
 
 ```powershell
-docker logs --tail 10 workshop-mysql
+'SELECT 1;' | docker exec -i workshop-mysql sh -c `
+    'MYSQL_PWD=$MYSQL_PASSWORD mysql -h 127.0.0.1 -u workshop -D st2apr_workshop -N'
 ```
 
-Each teammate can run these commands on their own machine. The same setup works with a different generated password on each installation.
+## 2. Run the API from source
 
-## 2. Run the API from source *(Setup shared by the team)*
-
-The application normally validates the database schema on startup. For a fresh local database, run it once with the following command to let Hibernate create the `programmer` table.
+In the same PowerShell terminal, configure the database connection.
+The password comes from the existing MySQL container.
 
 ```powershell
+$env:DB_URL = 'jdbc:mysql://127.0.0.1:3307/st2apr_workshop'
+$env:DB_USER = 'workshop'
 $env:DB_PASSWORD = docker exec workshop-mysql printenv MYSQL_PASSWORD
+```
+
+On a fresh **local** database, run the following command once so Hibernate
+can create the `programmer` table.
+
+```powershell
 .\mvnw.cmd spring-boot:run "-Dspring-boot.run.arguments=--spring.jpa.hibernate.ddl-auto=update"
 ```
 
-After `Started WorkshopApplication` appears, stop the application with `Ctrl+C`. For subsequent starts, use the normal schema validation setting.
+When `Started WorkshopApplication` appears, stop the API with `Ctrl+C`.
+Then start it normally. Spring Boot validates the existing schema on
+subsequent starts.
 
 ```powershell
-$env:DB_PASSWORD = docker exec workshop-mysql printenv MYSQL_PASSWORD
 .\mvnw.cmd spring-boot:run
 ```
 
-If the existing MySQL container is stopped, run `docker start workshop-mysql` first and wait for MySQL to be ready. Reuse its original password with the command above.
+If port `8080` is already in use, run `$env:SERVER_PORT = '8082'` in the
+API terminal before starting it. Use the same port in the checks below.
 
-### Database configuration *(Setup shared by the team)*
+### Verify the API and MySQL integration
 
-| Variable | Local value |
-| --- | --- |
-| `DB_URL` | Defaults to `jdbc:mysql://127.0.0.1:3307/st2apr_workshop` |
-| `DB_USER` | Defaults to `workshop` |
-| `DB_PASSWORD` | Supplied at runtime from the local MySQL container |
-
-From a second PowerShell terminal, verify the API.
+In a second PowerShell terminal, check the API's health, create a programmer,
+then retrieve the same record using the ID returned by the POST request.
 
 ```powershell
-(Invoke-RestMethod 'http://localhost:8080/health').status
+$api = 'http://localhost:8080' # Use 8082 if configured above
+(Invoke-RestMethod "$api/health").status
 
-Invoke-WebRequest -UseBasicParsing 'http://localhost:8080/programmers' |
-    Select-Object StatusCode, Content
+$body = @{
+    firstName = 'Audrey'
+    lastName = 'DJUMO'
+    expertiseLanguage = 'Nodejs'
+} | ConvertTo-Json
+
+$response = Invoke-WebRequest -UseBasicParsing -Method Post `
+    -Uri "$api/programmers" `
+    -ContentType 'application/json' `
+    -Body $body
+
+$response.StatusCode
+$created = $response.Content | ConvertFrom-Json
+Invoke-RestMethod "$api/programmers/$($created.id)"
 ```
 
-The health endpoint should return `UP`. The list endpoint should return HTTP `200` and `[]` when the table is empty.
+The expected results are `UP`, HTTP `201`, and the saved record with its ID.
+Before adding the first record, `GET /programmers` returns an empty list (`[]`).
 
-### CRUD endpoints *(Setup shared by the team)*
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `GET` | `/programmers` | List programmers |
-| `GET` | `/programmers/{id}` | Retrieve a programmer by ID |
-| `POST` | `/programmers` | Create a programmer |
-| `PUT` | `/programmers/{id}` | Update a programmer |
-| `DELETE` | `/programmers/del/{id}` | Delete a programmer |
+CI run #21 on `main` (commit `3173414`) shows the build and test workflow
+running successfully in the integrated project. In GitHub Actions, open
+the `Build and test` job to see Maven build and test the application,
+SpotBugs analyze the compiled Java code, and Trivy scan the packaged
+dependencies and Docker image. The run also shows the successful
+publication of the scanned image to GHCR with the full commit SHA as
+its tag.
 
-During local verification, a POST created an Ada Lovelace test record and returned HTTP `201`. A PUT changed her expertise language from Java to Python, and a subsequent GET returned the updated value. After the DELETE, the list endpoint returned HTTP `200` with an empty list.
-
-## 3. Run the automated tests
-
-```powershell
-.\mvnw.cmd test
-```
-
-- `ProgrammerServiceTest` uses Mockito to verify that an existing programmer is updated and that an unknown ID produces an empty result without saving.
-- `WorkshopApplicationTests` checks that the Spring application context starts with an in-memory H2 database.
-
-The local Maven run completed with **3 tests passed, 0 failures, and 0 errors**. The test suite can run without starting the local MySQL container.
-
-## 4. Check health, metrics, and logs *(Setup shared by the team)*
-
-| Signal | Where to check |
-| --- | --- |
-| Health | `GET /health` |
-| Prometheus metrics | `GET /prometheus` |
-| Structured logs | Application console or `docker logs workshop-api` |
-
-Spring Boot writes JSON logs in Logstash format to standard output. The logs include `@timestamp`, `level`, and `message`.
-
-To see examples of HTTP and JVM metrics, send a request to the API first.
-
-```powershell
-Invoke-RestMethod 'http://localhost:8080/programmers' | Out-Null
-
-curl.exe --fail --silent --show-error http://localhost:8080/prometheus |
-    Select-String '^(http_server_requests_seconds_count|jvm_memory_used_bytes)\{' |
-    Select-Object -First 10
-```
-
-## 5. Build and run the Docker image *(Owner: Audrey)*
-
-Build the executable JAR and then build the image.
-
-```powershell
-.\mvnw.cmd clean package
-docker build --tag workshop-api:local .
-docker run --rm --entrypoint id workshop-api:local
-```
-
-The image uses a Java 21 JRE base pinned by digest and runs as UID and GID `10001`. The Docker build copies the packaged JAR into the image. Database credentials are supplied when the container starts.
-
-For the first containerized run, create a Docker network and connect the existing MySQL container to it. Complete the local schema initialization in section 2 before running the API container.
-
-```powershell
-docker network create workshop-net
-docker network connect workshop-net workshop-mysql
-```
-
-Start the API container.
-
-```powershell
-$env:DB_PASSWORD = docker exec workshop-mysql printenv MYSQL_PASSWORD
-
-docker run -d --name workshop-api `
-    --network workshop-net `
-    -p 127.0.0.1:8081:8080 `
-    -e "DB_URL=jdbc:mysql://workshop-mysql:3306/st2apr_workshop" `
-    -e "DB_USER=workshop" `
-    -e DB_PASSWORD `
-    workshop-api:local
-```
-
-Inside the Docker network, the API connects to MySQL at `workshop-mysql:3306`. From the host, use port `8081` to reach the containerized API.
-
-```powershell
-docker logs --tail 25 workshop-api
-
-(Invoke-RestMethod 'http://localhost:8081/health').status
-
-Invoke-WebRequest -UseBasicParsing 'http://localhost:8081/programmers' |
-    Select-Object StatusCode, Content
-```
-
-The local Docker smoke test returned `UP` for `/health` and HTTP `200` with `[]` for `/programmers`. The container logs confirmed a MySQL connection and showed the application startup message in JSON.
-
-## 6. Continuous integration and deployment *(Owner: Audrey)*
-
-GitHub Actions runs `.github/workflows/ci.yml` on pull requests and pushes to `main`, `landry` and `feature/audrey`. Maven verifies the Java 21 application. SpotBugs checks the source build and Trivy scans both the JAR and Docker image. A failed test or critical scan blocks publication and deployment.
-
-The second job provisions a disposable dev cluster on a separate runner and checks the manifests with server-side dry runs. Pull requests stop at that check and cleanup. For a push, the build job first publishes the scanned image as `ghcr.io/mauranneakam/devops_projet:<full-commit-sha>`. The deployment job checks the exact tag, pulls it with read-only package access and loads it into kind. The registry token stays on the runner. No long-lived cluster credentials or database passwords are required in GitHub.
-
-To review a run, open **Actions > CI > Terraform and Kubernetes dev**. Check both plans, the rollout history, the HTTP checks and the two destroy steps. A failed health check fails the job. The summary records the verified image on success. The cluster exists only for this run. Use the local procedure below to inspect a running environment or rehearse a rollback.
 
 ## 7. Kubernetes deployment (R4) *(Owner: Roland)*
 
@@ -445,3 +398,7 @@ Documents:
 
 ## GenAI usage *(By Mauranne)*
 I used an AI assistant (Claude) during this project. It helped me structure the monitoring and incident documents, write parts of the README, and debug Kubernetes, Helm, Grafana and PowerShell commands. I checked each command by running it myself and verified the results: Prometheus targets, alert states, dashboard panels, Loki log queries and git history. The incident timestamps, metrics and screenshots come from my own test runs. I reviewed and edited every generated text before committing it.
+
+### Audrey
+
+I used ChatGPT to help troubleshoot the Java 21 and MySQL setup, draft and review test and CI/CD configuration, and improve the README and my demo script. I ran the Maven tests, verified that the API could save and retrieve records in MySQL, tested the Docker container locally, and checked the GitHub Actions results for the build, security scans, and image publication.
